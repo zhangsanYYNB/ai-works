@@ -24,12 +24,17 @@ node --check math_solver/js/solver-worker.js
 
 Check the following without navigating a browser that is being used by another task:
 
-- In `index.html`, the deferred `system-numeric.js?v=13` and `system-polynomial.js?v=13` scripts must both precede `engine.js?v=13`. The app also uses `v=13`; dependencies must retain their execution order.
-- The app gives the worker the engine script's query. The worker must preserve all of `self.location.search` on both helpers and the engine, import the helpers before the engine, and use `?v=13` when no query is present. A Node `vm` context can execute these local scripts in page order and capture worker `importScripts` calls without browser navigation.
+- In `index.html`, the deferred `system-numeric.js?v=13` and `system-polynomial.js?v=13` scripts precede `engine.js?v=18`; the app uses `v=18`. The worker reuses the engine query for both helpers and the engine, preserves the page query, and uses `?v=18` when absent. A Node `vm` context can execute these local scripts in page order and capture worker `importScripts` calls without browser navigation. Dependencies must retain their execution order.
 - Auto and solve modes expose system unknowns and root bounds; other modes hide these system/search controls. A blank unknowns field must omit `options.variables`, while comma-separated names must survive history replay and a shared-link round trip. The existing scalar variable setting must remain independent.
 - Run the catalog's four-solution polynomial, three-variable nonlinear, trigonometric, exponential, logarithmic, and rational system examples. Check that the equation category's first four examples include nonlinear systems, and that grouped answers and tables render using the existing result components. At mobile widths, the added field should wrap within the existing options grid.
 
 The Node suites and VM checks do not replace a visual mobile layout check in a separate browser session.
+
+## Conic Intersections
+
+The `conic` mode accepts an implicit quadratic curve in `x,y` plus a straight line. It substitutes each line, solves the exact univariate polynomial, and reports root pairs, Vieta values, chord lengths, midpoints, and implicit-contour plots. It supports up to eight groups: duplicate a curve to add another line or enter independent curves; coordinate aliases are assigned consecutively as `x_1,y_1,x_2,y_2`, then `x_3,y_3,x_4,y_4`, etc. Group parameters may inherit the first group's assignments or override them. A MathLive mixed field accepts expressions and semicolon-separated equalities, substituting the aliases and simplifying each expression or checking each equality. The general `auto` equation-system path is preserved, but when an input expression uses a complete pair of indexed root coordinates, the frontend switches to conic mode and moves it into the mixed field. Result/group metadata remains serializable for the UI and worker.
+
+Run `node --test math_solver/tests/conic.test.cjs` to check exact intersections, tangency, no-real cases, vertical lines, parameter substitution, multiple groups, mixed expressions and equalities, invalid inputs, and preservation of general system solving.
 
 ## Formula And Text Input
 

@@ -94,6 +94,28 @@ textarea { max-width: 100%; }
 .advanced-options label, .table-options label, .range-grid label { display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--muted); }
 input { background: var(--surface-soft); border: 1px solid var(--line); border-radius: 7px; padding: 7px 9px; min-width: 0; }
 .advanced-options input { width: 100%; font-size: 12px; }
+.conic-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 12px 0 4px; }
+.conic-options label { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.conic-options input { width: 100%; font-size: 12px; }
+.conic-options math-field { display: block; width: 100%; min-height: 42px; padding: 8px 10px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: 7px; font-size: 19px; }
+.conic-group-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+.conic-group-actions .secondary-button { font-size: 10px; padding: 6px 9px; }
+.conic-group { padding: 11px; margin-top: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); display: grid; gap: 6px; }
+.conic-group-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; }
+.conic-group-heading strong { font-size: 11px; }
+.conic-group-heading button { color: var(--red); font-size: 10px; padding: 4px 6px; }
+.conic-group label { margin-top: 2px; }
+.conic-group input { width: 100%; font-size: 12px; }
+.conic-group math-field { display: block; width: 100%; min-height: 40px; padding: 7px 9px; background: var(--surface); border: 1px solid var(--line); border-radius: 7px; font-size: 17px; }
+.conic-options p { color: var(--muted); font-size: 10px; line-height: 1.65; margin: 4px 0 0; }
+.conic-visual { margin: 0 0 18px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
+.conic-plot-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.conic-plot-heading h3 { margin: 0; font-size: 12px; }
+.conic-plot-heading span { color: var(--muted); font-size: 9px; }
+#conic-canvas { display: block; width: 100%; height: 300px; border-radius: 6px; }
+.conic-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 5px; }
+.conic-legend-item { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 9px; }
+.conic-legend-item i { width: 9px; height: 9px; border-radius: 50%; }
 .mode-hint { font-size: 11px; color: var(--muted); background: var(--surface-soft); padding: 9px 11px; border-radius: 8px; line-height: 1.7; margin-top: 12px; }
 .mode-hint code { background: none; }
 .solve-row { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 18px; }

@@ -3,6 +3,11 @@
   'use strict';
   const examples = [
     { id: 'quadratic', category: '方程与不等式', label: '一元二次方程', input: 'x^2-5x+6=0', latex: 'x^2-5x+6=0', mode: 'solve' },
+    { id: 'conic-circle', category: '圆锥曲线', label: '圆与直线 · 韦达和弦长', input: 'x^2+y^2=1', mode: 'conic', options: { conicLine: 'y=x/2', conicExpression: '(x_1-x_2)^2+(y_1-y_2)^2' } },
+    { id: 'conic-parabola', category: '圆锥曲线', label: '抛物线与直线', input: 'x^2=4y', mode: 'conic', options: { conicLine: 'y=x', conicExpression: 'x_1+x_2' } },
+    { id: 'conic-parameter', category: '圆锥曲线', label: '含参椭圆与直线', input: 'a*x^2+y^2=1', mode: 'conic', options: { conicLine: 'y=k*x', conicValues: 'a=2,k=1' } },
+    { id: 'conic-multiple-lines', category: '圆锥曲线', label: '同一圆与两条直线 · 混合根', input: 'x^2+y^2=1', mode: 'conic', options: { conicLine: 'y=x/2', conicGroups: [{ curve: 'x^2+y^2=1', line: 'x=0' }], conicExpression: 'x_1+x_2+x_3+x_4' } },
+    { id: 'conic-mixed-groups', category: '圆锥曲线', label: '圆与抛物线 · 多组交点', input: 'x^2+y^2=1', mode: 'conic', options: { conicLine: 'y=0', conicGroups: [{ curve: 'x^2=4y', line: 'y=x' }], conicExpression: 'x_1*x_2+x_3*x_4' } },
     { id: 'fraction', category: '科学计算', label: '分数与根式', input: '1/3+1/6+sqrt(2)', latex: '\\frac{1}{3}+\\frac{1}{6}+\\sqrt{2}', mode: 'evaluate' },
     { id: 'diff', category: '微积分', label: '乘积与复合函数求导', input: 'x^2*sin(x)', latex: 'x^2\\sin(x)', mode: 'derivative' },
     { id: 'system-four', category: '方程与不等式', label: '二元非线性方程组 · 四组解', input: 'x^2+y^2=5; x*y=2', latex: '\\begin{cases}x^2+y^2=5\\\\xy=2\\end{cases}', mode: 'solve', text: true },

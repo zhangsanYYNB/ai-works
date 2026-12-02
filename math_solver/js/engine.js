@@ -47,7 +47,7 @@
     inverse: 8, expansion: 1600, output: 18000, quadrature: 4097,
     rootSegments: 1024, rootEvaluations: 6000, rootSolutions: 64, rootOperations: 300000,
     systemVariables: 8, systemEquations: 16, systemBranches: 128, systemEvaluations: 20000, systemOperations: 1500000 });
-  const MODES = new Set(['auto', 'evaluate', 'simplify', 'expand', 'factor', 'solve',
+  const MODES = new Set(['auto', 'evaluate', 'simplify', 'expand', 'factor', 'solve', 'conic',
     'derivative', 'integral', 'limit', 'statistics', 'matrix', 'units']);
   const FUNCTIONS = new Set(('sqrt nthRoot cbrt abs sign exp log log10 log2 sin cos tan sec csc cot '
     + 'asin acos atan atan2 asec acsc acot sinh cosh tanh asinh acosh atanh '
@@ -3728,6 +3728,336 @@
     }
     return { text, opts: optionsFor(next), command };
   }
+  function conicAssignments(text, opts) {
+    if (typeof text !== 'string' || text.length > 600) fail('圆锥曲线参数取值最多 600 个字符。');
+    if (!text.trim()) return Object.create(null);
+    const raw = new Map();
+    for (const part of splitTop(text.replace(/[，;]/g, ','), ',')) {
+      const pair = splitTop(part, '=');
+      if (pair.length !== 2 || !/^[a-zA-Z][a-zA-Z0-9_]{0,15}$/.test(pair[0])) {
+        fail('参数取值请写成 a=2,k=1 的形式。');
+      }
+      const name = pair[0];
+      if (['x', 'y'].includes(name) || /^[xy]_?\d+$/i.test(name) || FUNCTIONS.has(name) || CONSTANTS.has(name) || FORBIDDEN.test(name)) {
+        fail('参数名称不能使用 x、y、常量、函数名或保留名称。');
+      }
+      if (raw.has(name) || !pair[1].trim()) fail('参数名称不能重复，且等号右侧需要一个数值表达式。');
+      raw.set(name, normalize(pair[1]));
+    }
+    const resolved = Object.create(null), active = new Set();
+    function resolve(name) {
+      if (own(resolved, name)) return resolved[name];
+      if (active.has(name)) fail('参数取值不能循环引用。');
+      active.add(name);
+      const node = parse(raw.get(name)), substitutions = Object.create(null);
+      for (const symbol of symbols(node)) {
+        if (raw.has(symbol)) substitutions[symbol] = resolve(symbol);
+        else if (!CONSTANTS.has(symbol)) fail('参数 ' + name + ' 的取值仍含未赋值变量 ' + symbol + '。');
+      }
+      const expression = plain(node, opts, substitutions, false, true);
+      constantValue(expression, opts);
+      resolved[name] = expression;
+      active.delete(name);
+      return expression;
+    }
+    for (const name of raw.keys()) resolve(name);
+    return resolved;
+  }
+  function conicPolynomial(node, opts, replacements) {
+    const xName = 'x', yName = 'y';
+    function add(a, b, subtract) {
+      const out = new Map(a);
+      for (const [key, coefficient] of b) {
+        const value = subtract ? csub(out.get(key) || '0', coefficient) : cadd(out.get(key) || '0', coefficient);
+        if (zero(value)) out.delete(key); else out.set(key, value);
+      }
+      return out;
+    }
+    function multiply(a, b) {
+      const out = new Map();
+      for (const [ak, av] of a) for (const [bk, bv] of b) {
+        const [ax, ay] = ak.split(',').map(Number), [bx, by] = bk.split(',').map(Number);
+        const x = ax + bx, y = ay + by;
+        if (x + y > 2) fail('圆锥曲线和直线只支持 x、y 的总次数不超过 2 的多项式。');
+        const key = x + ',' + y, value = cadd(out.get(key) || '0', cmul(av, bv));
+        if (zero(value)) out.delete(key); else out.set(key, value);
+      }
+      return out;
+    }
+    function visit(current) {
+      const n = unwrap(current);
+      const depends = symbols(n).some(name => name === xName || name === yName);
+      if (!depends) return new Map([['0,0', plain(n, opts, replacements, false, true)]]);
+      if (n.isSymbolNode) {
+        if (n.name === xName) return new Map([['1,0', '1']]);
+        if (n.name === yName) return new Map([['0,1', '1']]);
+        return new Map([['0,0', n.name]]);
+      }
+      if (!n.isOperatorNode) fail('圆锥曲线和直线只支持关于 x、y 的多项式；不能包含三角、对数等函数。');
+      if (n.fn === 'unaryPlus') return visit(n.args[0]);
+      if (n.fn === 'unaryMinus') return new Map(Array.from(visit(n.args[0]), ([key, value]) => [key, cneg(value)]));
+      if (n.fn === 'pow') {
+        const exponent = integerExponent(n.args[1], opts);
+        if (exponent < 0 || exponent > 2) fail('圆锥曲线和直线中的 x、y 指数必须是 0、1 或 2。');
+        let out = new Map([['0,0', '1']]), base = visit(n.args[0]);
+        for (let i = 0; i < exponent; i++) out = multiply(out, base);
+        return out;
+      }
+      if (n.fn === 'divide') {
+        const denominator = visit(n.args[1]);
+        if (denominator.size !== 1 || !denominator.has('0,0')) fail('圆锥曲线的分母不能含 x 或 y。');
+        const divisor = denominator.get('0,0');
+        if (zero(divisor)) fail('圆锥曲线的分母不能为零。');
+        return new Map(Array.from(visit(n.args[0]), ([key, value]) => [key, cdiv(value, divisor)]));
+      }
+      if (n.fn === 'add' || n.fn === 'subtract') return add(visit(n.args[0]), visit(n.args[1]), n.fn === 'subtract');
+      if (n.fn === 'multiply') return multiply(visit(n.args[0]), visit(n.args[1]));
+      fail('圆锥曲线和直线只支持加、减、乘、除与整数幂。');
+    }
+    return visit(node);
+  }
+  function conicEquation(text, opts, replacements, label, maximumDegree) {
+    if (typeof text !== 'string' || !text.trim() || text.length > LIMITS.input) fail('请填写' + label + '方程。');
+    const normalized = normalize(text), relation = comparisons(normalized);
+    if (relation.operators.length !== 1 || !['=', '=='].includes(relation.operators[0])) fail(label + '请写成一个等式，例如 x^2+y^2=1。');
+    const left = conicPolynomial(parse(relation.sides[0]), opts, replacements);
+    const right = conicPolynomial(parse(relation.sides[1]), opts, replacements);
+    const polynomial = new Map(left);
+    for (const [key, value] of right) {
+      const difference = csub(polynomial.get(key) || '0', value);
+      if (zero(difference)) polynomial.delete(key); else polynomial.set(key, difference);
+    }
+    for (const [key, value] of polynomial) {
+      const [x, y] = key.split(',').map(Number);
+      if (x + y > maximumDegree) fail(label + '的最高总次数不能超过 ' + maximumDegree + '。');
+      if (zero(value)) polynomial.delete(key);
+    }
+    return polynomial;
+  }
+  function conicText(polynomial) {
+    const terms = [];
+    for (const [[x, y], coefficient] of Array.from(polynomial, ([key, value]) => [key.split(',').map(Number), value])) {
+      if (coefficient === '0') continue;
+      const factors = ['(' + coefficient + ')'];
+      if (x) factors.push(x === 1 ? 'x' : 'x^' + x);
+      if (y) factors.push(y === 1 ? 'y' : 'y^' + y);
+      terms.push(factors.join('*'));
+    }
+    return terms.join('+') || '0';
+  }
+  function conicCoordinate(root, vertical, lineX, lineY, lineConstant) {
+    if (vertical) return { x: cdiv(cneg(lineConstant), lineX), y: root.exact };
+    return { x: root.exact, y: cneg(cdiv(cadd(cmul(lineX, root.exact), lineConstant), lineY)) };
+  }
+  function conicNumber(expression, opts) {
+    try { return scalarNumber(evaluateNode(parse(expression), Object.create(null), Object.assign({}, opts, { angle: 'rad' }))); }
+    catch (_) { return NaN; }
+  }
+  function conic(input, opts) {
+    const extras=Array.isArray(opts.conicGroups) ? opts.conicGroups : [];
+    if(extras.length>7) fail('最多支持 8 组圆锥曲线与直线交点。');
+    const specs=[{curve:input,line:opts.conicLine,values:opts.conicValues},...extras];
+    const groups=specs.map((spec,index)=>{
+      if(index&&(!spec||typeof spec!=='object'||Array.isArray(spec))) fail('每个交点组都需要曲线、直线及可选参数值。');
+      const curve=index?(typeof spec.curve==='string'?spec.curve:'') : input;
+      const groupOptions=Object.assign({},opts,{conicLine:index?spec.line:opts.conicLine,
+        conicValues:index?(spec.values||opts.conicValues||''):(opts.conicValues||''),conicGroups:[],conicExpression:''});
+      return conicSingle(curve,groupOptions,index);
+    });
+    let output=groups[0];
+    if(groups.length>1) {
+      output=result('conic','多组圆锥曲线与直线交点',input,input);
+      output.line=groups.map((group,index)=>'第 '+(index+1)+' 组：'+group.line).join('；');
+      output.solutions=groups.flatMap((group,index)=>(group.solutions||[]).map(root=>Object.assign({},root,{group:index+1})));
+      output.intersections=groups.flatMap((group,index)=>(group.intersections||[]).map(point=>Object.assign({},point,{group:index+1})));
+      output.steps=groups.flatMap((group,index)=>group.steps.map((item,stepIndex)=>Object.assign({},item,{title:(stepIndex===0?'第 '+(index+1)+' 组：':'第 '+(index+1)+' 组 · ')+item.title})));
+      output.notes=Array.from(new Set(groups.flatMap(group=>group.notes||[])));
+      output.answerText=groups.map((group,index)=>'第 '+(index+1)+' 组：'+group.answerText).join('；');
+      output.answerLatex=groups.map((group,index)=>'\\\\text{第 '+(index+1)+' 组}\\quad '+group.answerLatex).join('\\\\');
+      output.exact=groups.map((group,index)=>'group'+(index+1)+':'+(group.exact||'')).join(';');
+      const drawable=groups.map(group=>group.conic);
+      output.conic=Object.assign({},drawable[0],{groups:drawable,points:drawable.flatMap(group=>group.points||[]),
+        plotAvailable:drawable.some(group=>group.plotAvailable),rootPairs:drawable.map(group=>group.rootPairs||[])});
+    }
+    if(opts.conicExpression&&String(opts.conicExpression).trim()) {
+      const source=String(opts.conicExpression).trim();
+      if(source.length>LIMITS.input) fail('双根混合表达式或方程组最多 1200 个字符。');
+      const statements=splitTop(source,';\n').filter(Boolean);
+      if(!statements.length||statements.length>16) fail('双根混合表达式最多支持 16 个子表达式或等式。');
+      const aliases=Object.create(null);
+      groups.forEach((group,index)=>{
+        const pair=group.conic.rootPairs||[];
+        pair.slice(0,2).forEach((point,pairIndex)=>{
+          const suffix=String(index*2+pairIndex+1);
+          aliases['x'+suffix]=point.x;aliases['y'+suffix]=point.y;
+        });
+      });
+      const substituteRoots=text=>normalize(text).replace(/(?<![a-zA-Z0-9_])([xy])_?(?:\{(\d+)\}|(\d+))(?![a-zA-Z0-9_])/gi,(match,axis,braced,plainIndex)=>{
+        const key=axis.toLowerCase()+(braced||plainIndex);
+        if(!own(aliases,key)) fail('自定义表达式引用了尚无交点根的变量 '+match+'。');
+        return '('+aliases[key]+')';
+      });
+      const customValues=[],customTexts=[],customLatex=[];
+      for(const statement of statements) {
+        const normalized=normalize(statement),relation=comparisons(normalized);
+        if(!relation.operators.length) {
+          const expression=substituteRoots(normalized),custom=algebra(expression,expression,opts,'simplify');
+          customValues.push(custom.exact);customTexts.push(custom.answerText);customLatex.push(custom.answerLatex);
+          output.notes.push(...custom.notes);
+          step(output,'双根混合运算','将各组的 x₁…xN、y₁…yN 替换为对应交点坐标，再化简表达式。',toLatex(normalized)+'='+custom.answerLatex);
+          continue;
+        }
+        if(relation.operators.length!==1||!['=','=='].includes(relation.operators[0])) fail('双根混合方程请用一个等号连接两侧；多个等式用分号分隔。');
+        const leftSource=substituteRoots(relation.sides[0]),rightSource=substituteRoots(relation.sides[1]);
+        const left=algebra(leftSource,leftSource,opts,'simplify'),right=algebra(rightSource,rightSource,opts,'simplify');
+        const difference=algebra('('+left.exact+')-('+right.exact+')','('+left.exact+')-('+right.exact+')',opts,'simplify');
+        const holds=zero(difference.exact),undetermined=!holds&&symbols(parse(difference.exact)).length>0,status=holds?'成立':undetermined?'待定':'不成立';
+        const tex=left.answerLatex+'='+right.answerLatex+'\\quad\\text{（'+status+'）}';
+        customValues.push(left.exact+'='+right.exact);customTexts.push(left.answerText+' = '+right.answerText+'（'+status+'）');customLatex.push(tex);
+        output.notes.push(...left.notes,...right.notes,...difference.notes);
+        step(output,'双根混合方程','将各组根坐标代入等式两侧，分别化简并检查等式是否成立。',toLatex(normalized)+'\\Rightarrow '+tex);
+      }
+      output.answerLatex+='\\\\'+customLatex.join('\\\\');
+      output.answerText+='；混合运算 = '+customTexts.join('；');
+      output.custom=customValues.length===1?customValues[0]:customValues.join(';');
+    }
+    return output;
+  }
+  function conicSingle(input, opts, groupIndex) {
+    groupIndex=Number.isInteger(groupIndex)&&groupIndex>=0?groupIndex:0;
+    const lineSource = typeof opts.conicLine === 'string' ? opts.conicLine.trim() : '';
+    if (!lineSource) fail('请填写直线方程，例如 y=x/2 或 x=1。');
+    if (lineSource.length > LIMITS.input) fail('直线方程最多 1200 个字符。');
+    const assignments = conicAssignments(typeof opts.conicValues === 'string' ? opts.conicValues.trim() : '', opts);
+    const curve = conicEquation(input, opts, assignments, '圆锥曲线', 2);
+    const line = conicEquation(lineSource, opts, assignments, '直线', 1);
+    const lineX = line.get('1,0') || '0', lineY = line.get('0,1') || '0', lineConstant = line.get('0,0') || '0';
+    if (zero(lineX) && zero(lineY)) fail('直线方程的 x、y 系数不能同时为零。');
+    const vertical = zero(lineY);
+    const rootVariable = vertical ? 'y' : 'x';
+    const aliasFirst=groupIndex*2+1,aliasSecond=aliasFirst+1;
+    const subscript=value=>String(value).replace(/\d/g,d=>'₀₁₂₃₄₅₆₇₈₉'[Number(d)]);
+    if (symbols(parse(vertical ? lineX : lineY)).length) {
+      // The displayed formulas remain valid on this branch; singular parameter values need the other orientation.
+    }
+    const substitution = vertical
+      ? { x: [cdiv(cneg(lineConstant), lineX)], y: ['0', '1'] }
+      : { x: ['0', '1'], y: [cneg(cdiv(lineConstant, lineY)), cneg(cdiv(lineX, lineY))] };
+    let polynomial = ['0'];
+    for (const [key, coefficient] of curve) {
+      const [xPower, yPower] = key.split(',').map(Number);
+      let term = [coefficient];
+      for (let i = 0; i < xPower; i++) term = pmul(term, substitution.x);
+      for (let i = 0; i < yPower; i++) term = pmul(term, substitution.y);
+      polynomial = padd(polynomial, term);
+    }
+    polynomial = ptrim(polynomial);
+    const output = result('conic', '圆锥曲线与直线交点', input, input);
+    output.line = lineSource;
+    output.solutions = [];
+    output.intersections = [];
+    const curveExpression = conicText(curve), lineExpression = conicText(line);
+    const remaining = new Set([...symbols(parse(curveExpression)), ...symbols(parse(lineExpression))]);
+    remaining.delete('x'); remaining.delete('y');
+    output.conic = { curveExpression, lineExpression, curveSource: input, lineSource, rootVariable, groupIndex,
+      plotAvailable: remaining.size === 0, points: [], rootPairs: [] };
+    const curveLatex = toLatex(curveExpression), lineLatex = toLatex(lineExpression);
+    step(output, '整理圆锥曲线与直线', '两式分别移项到等号左侧，并按关于 x、y 的二次多项式整理。', curveLatex + '=0,\\quad ' + lineLatex + '=0');
+    step(output, '代入直线并消元', vertical
+      ? '直线为竖直线，令 x=' + line.get('0,0') + ' 的相反数除以 ' + lineX + '，以 y 作为求根变量。'
+      : '由直线解出 y 关于 x 的一次式，代入圆锥曲线，以 x 作为求根变量。',
+      toLatex(conicText(curve)) + '=0,\\quad ' + toLatex(conicText(line)) + '=0,\\quad ' + toLatex(polynomialText(polynomial, rootVariable)) + '=0');
+    if (!vertical && symbols(parse(lineY)).length) output.notes.push('当前公式按直线 y 系数不为零的分支成立；使该系数为零的参数取值应另按竖直线 x=常数处理。');
+    if (vertical && symbols(parse(lineX)).length) output.notes.push('当前公式按直线 x 系数不为零的分支成立；使该系数为零的参数取值会使方程不再表示竖直线。');
+    if (polynomial.length === 1) {
+      if (zero(polynomial[0])) {
+        output.answerText = '直线与该退化圆锥曲线重合，交点有无穷多个';
+        output.answerLatex = '\\text{直线整体满足圆锥曲线方程，交点有无穷多个}';
+        step(output, '检查交点方程', '代入后得到恒等式 0=0，因此不能唯一确定两个交点。', '0=0');
+      } else {
+        output.answerText = '无交点'; output.answerLatex = '\\varnothing';
+        step(output, '检查交点方程', '代入后得到非零常数等于零，因此这条直线没有交点。', toLatex(polynomial[0]) + '=0');
+      }
+      if (!output.conic.plotAvailable) output.notes.push('图像尚未绘制：请在参数取值栏填写所有待定参数。');
+      return output;
+    }
+    const roots = polynomialRoots(polynomial, rootVariable, opts, false);
+    output.solutions = publicRoots(roots);
+    const candidates=roots.filter(root=>root.real!==false);
+    const candidatePoints = candidates.map(root => ({ ...conicCoordinate(root, vertical, lineX, lineY, lineConstant), multiplicity: root.multiplicity,
+      root: root.exact, rootReal: root.real }));
+    output.intersections = candidatePoints.map(point => ({ x: point.x, y: point.y, multiplicity: point.multiplicity }));
+    const pairRoots = roots.flatMap(root => Array.from({ length: Math.min(2, root.multiplicity) }, () => root));
+    const pairPoints = pairRoots.map(root => conicCoordinate(root, vertical, lineX, lineY, lineConstant));
+    output.conic.rootPairs=pairPoints;
+    const delta = polynomial.length === 3 ? csub(cpow(polynomial[1], '2'), cmul('4', cmul(polynomial[2], polynomial[0]))) : null;
+    if (polynomial.length === 3 && symbols(parse(polynomial[2])).length) output.notes.push('韦达关系和二次求根公式要求二次项系数 ' + polynomial[2] + ' 不为零；该系数为零的特殊参数值会使方程降次，需另行处理。');
+    if (delta !== null) {
+      step(output, '计算判别式', '二次方程的判别式决定两个代数根对应两个、一个还是没有实交点。', '\\Delta=(' + toLatex(polynomial[1]) + ')^2-4(' + toLatex(polynomial[2]) + ')(' + toLatex(polynomial[0]) + ')=' + toLatex(delta));
+    }
+    if (roots.length) {
+      step(output, '求出求根变量', '对代入后的一元' + (polynomial.length === 3 ? '二次' : '一次') + '方程求根；重根按重数保留。', roots.map((root,index) => rootVariable + '_{' + (aliasFirst+index) + '}=' + toLatex(root.exact) + (root.multiplicity > 1 ? '\\;(' + root.multiplicity + '\\text{重根})' : '')).join(',\\quad '));
+    }
+    if (candidatePoints.length) {
+      const shown = candidatePoints.map((point, index) => 'P_{' + (aliasFirst + index) + '}=\\left(' + toLatex(point.x) + ',' + toLatex(point.y) + '\\right)').join(',\\quad ');
+      step(output, '还原交点坐标', '把求得的根代回直线，恢复每一个交点的 (x,y) 坐标。', shown);
+    }
+    const twoRoots = polynomial.length === 3 && pairPoints.length === 2;
+    const exactSum = twoRoots ? cdiv(cneg(polynomial[1]), polynomial[2]) : null;
+    const exactProduct = twoRoots ? cdiv(polynomial[0], polynomial[2]) : null;
+    let chord = null, midpoint = null;
+    if (twoRoots) {
+      midpoint = { x: cdiv(cadd(pairPoints[0].x, pairPoints[1].x), '2'), y: cdiv(cadd(pairPoints[0].y, pairPoints[1].y), '2') };
+      if (pairRoots.every(root => root.real !== false)) {
+        const square = cadd(cpow(csub(pairPoints[1].x, pairPoints[0].x), '2'), cpow(csub(pairPoints[1].y, pairPoints[0].y), '2'));
+        try { chord = cas('sqrt(' + square + ')', 'simplify'); } catch (_) { chord = 'sqrt(' + square + ')'; }
+      }
+    }
+    const realCount = candidatePoints.reduce((sum, point) => sum + point.multiplicity, 0);
+    if (!realCount) {
+      output.answerText = '无实交点'; output.answerLatex = '\\text{无实交点}';
+      if (roots.length) output.notes.push('代入后得到复数根，但不存在实平面交点。');
+    } else if (!twoRoots) {
+      const point = candidatePoints[0];
+      output.answerText = '一个交点 P' + aliasFirst + ' = (' + point.x + ', ' + point.y + ')';
+      output.answerLatex = 'P_{' + aliasFirst + '}=\\left(' + toLatex(point.x) + ',' + toLatex(point.y) + '\\right)';
+      output.notes.push('代入后为一次方程，只有一个有限交点；两根的韦达运算和弦长不适用。');
+    } else {
+      const display = candidatePoints.length === 1 && candidatePoints[0].multiplicity === 2
+        ? [candidatePoints[0], candidatePoints[0]] : candidatePoints;
+      const pointLatex = display.map((point, index) => 'P_{' + (aliasFirst + index) + '}=\\left(' + toLatex(point.x) + ',' + toLatex(point.y) + '\\right)').join(',\\quad ');
+      const operations = rootVariable + '_{' + aliasFirst + '}+' + rootVariable + '_{' + aliasSecond + '}=' + toLatex(exactSum)
+        + ',\\quad ' + rootVariable + '_{' + aliasFirst + '}' + rootVariable + '_{' + aliasSecond + '}=' + toLatex(exactProduct);
+      const geometry = (chord ? ',\\quad |P_{' + aliasFirst + '}P_{' + aliasSecond + '}|=' + toLatex(chord) : '')
+        + (midpoint ? ',\\quad ' + (groupIndex ? 'M_{' + (groupIndex+1) + '}' : 'M') + '=\\left(' + toLatex(midpoint.x) + ',' + toLatex(midpoint.y) + '\\right)' : '');
+      output.answerLatex = pointLatex + '\\\\' + operations + geometry;
+      output.answerText = display.map((point, index) => 'P' + (aliasFirst + index) + ' = (' + point.x + ', ' + point.y + ')').join('；')
+        + '；' + rootVariable + subscript(aliasFirst) + '+' + rootVariable + subscript(aliasSecond) + ' = ' + exactSum + '；' + rootVariable + subscript(aliasFirst) + rootVariable + subscript(aliasSecond) + ' = ' + exactProduct
+        + (chord ? '；弦长 = ' + chord : '') + (midpoint ? '；中点 = (' + midpoint.x + ', ' + midpoint.y + ')' : '');
+      output.exact = rootVariable + aliasFirst + '+' + rootVariable + aliasSecond + '=' + exactSum + ';' + rootVariable + aliasFirst + '*' + rootVariable + aliasSecond + '=' + exactProduct;
+      step(output, '韦达关系', '对 ax²+bx+c=0，根和为 −b/a，根积为 c/a；若根变量为 y，则相应写作 y₁、y₂。', operations);
+      if (chord && midpoint) step(output, '弦长与中点', '用两交点坐标差的平方和求弦长，再分别对横、纵坐标取平均得到中点。', '|P_{' + aliasFirst + '}P_{' + aliasSecond + '}|=\\sqrt{(' + toLatex(csub(pairPoints[1].x, pairPoints[0].x)) + ')^2+(' + toLatex(csub(pairPoints[1].y, pairPoints[0].y)) + ')^2}=' + toLatex(chord) + ',\\quad ' + (groupIndex ? 'M_{' + (groupIndex+1) + '}' : 'M') + '=\\left(' + toLatex(midpoint.x) + ',' + toLatex(midpoint.y) + '\\right)');
+      if (roots.some(root => root.real === null)) output.notes.push('上述交点和运算结果含参数；它们作为实交点还要求参数满足实数条件（尤其是判别式 Δ≥0），以及所选直线系数不为零。');
+    }
+    if (opts.conicExpression && String(opts.conicExpression).trim()) {
+      if (!twoRoots) fail('自定义双根表达式需要代入后为二次方程；请先确认有两根（相切时按二重根处理）。');
+      const aliases = { x1: pairPoints[0].x, y1: pairPoints[0].y, x2: pairPoints[1].x, y2: pairPoints[1].y };
+      let expression = normalize(String(opts.conicExpression).trim());
+      expression = expression.replace(/\b(x1|y1|x2|y2)\b/g, (_, name) => '(' + aliases[name] + ')');
+      const custom = algebra(expression, expression, opts, 'simplify');
+      step(output, '自定义双根运算', '把 x₁、y₁、x₂、y₂ 替换为本题两个交点坐标后，再化简所填表达式。', toLatex(normalize(String(opts.conicExpression).trim())) + '=' + custom.answerLatex);
+      output.answerLatex += '\\\\' + custom.answerLatex;
+      output.answerText += '；自定义结果 = ' + custom.answerText;
+      output.custom = custom.exact;
+    }
+    for (const point of candidatePoints) {
+      const x = conicNumber(point.x, opts), y = conicNumber(point.y, opts);
+      if (Number.isFinite(x) && Number.isFinite(y)) output.conic.points.push({ x, y, multiplicity: point.multiplicity, groupIndex, label: 'P' + (aliasFirst + candidatePoints.indexOf(point)) });
+    }
+    if (!output.conic.plotAvailable) output.notes.push('图像尚未绘制：请在参数取值栏填写所有待定参数。');
+    if (roots.some(root => root.real === null) && delta !== null) output.notes.push('含参判别式为 Δ=' + delta + '；Δ>0 时有两个不同实交点，Δ=0 时相切，Δ<0 时无实交点。');
+    return output;
+  }
   function solve(input, options) {
     if (typeof input !== 'string' || !input.trim()) fail('请输入一个数学表达式。');
     if (input.length > LIMITS.input) fail('输入最多 1200 个字符，请拆成较小的表达式。');
@@ -3754,7 +4084,8 @@
       }
     }
     let output;
-    if (mode === 'units') output = units(input, normalized, opts);
+    if (mode === 'conic') output = conic(input, opts);
+    else if (mode === 'units') output = units(input, normalized, opts);
     else if (mode === 'statistics') output = statistics(input, normalized, opts);
     else if (mode === 'solve') {
       libraries(true);
