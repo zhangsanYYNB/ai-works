@@ -24,7 +24,7 @@ node --check math_solver/js/solver-worker.js
 
 Check the following without navigating a browser that is being used by another task:
 
-- In `index.html`, the deferred `system-numeric.js?v=13` and `system-polynomial.js?v=13` scripts precede `engine.js?v=18`; the app uses `v=18`. The worker reuses the engine query for both helpers and the engine, preserves the page query, and uses `?v=18` when absent. A Node `vm` context can execute these local scripts in page order and capture worker `importScripts` calls without browser navigation. Dependencies must retain their execution order.
+- In `index.html`, the deferred `system-numeric.js?v=13` and `system-polynomial.js?v=13` scripts precede `engine.js?v=18`; the app uses `v=23`. The worker reuses the engine query for both helpers and the engine, preserves the page query, and uses `?v=18` when absent. A Node `vm` context can execute these local scripts in page order and capture worker `importScripts` calls without browser navigation. Dependencies must retain their execution order.
 - Auto and solve modes expose system unknowns and root bounds; other modes hide these system/search controls. A blank unknowns field must omit `options.variables`, while comma-separated names must survive history replay and a shared-link round trip. The existing scalar variable setting must remain independent.
 - Run the catalog's four-solution polynomial, three-variable nonlinear, trigonometric, exponential, logarithmic, and rational system examples. Check that the equation category's first four examples include nonlinear systems, and that grouped answers and tables render using the existing result components. At mobile widths, the added field should wrap within the existing options grid.
 
@@ -53,4 +53,4 @@ await MathSolverBrowserTests.run();
 
 The result contains `passed`, `failed`, `total`, and per-case results. The tests replace the current input and leave it empty. Run at desktop and mobile widths. They use the real bundled MathLive field and check structure as well as computed values, including nested roots/fractions, selections, powers, matching fences, matrix cells, undo/redo, and text placeholders.
 
-Pointer long-press and physical keyboard events should also be checked with browser automation or manually. The script exercises the insertion paths but is not a substitute for trusted pointer/key event tests.
+Pointer long-press and physical keyboard events should also be checked with browser automation or manually. The script exercises the insertion paths but is not a substitute for trusted pointer/key event tests. In conic mode, focusing the first or a dynamically added MathLive field should reuse this same `#math-keyboard`; its keys and cursor commands must target the focused field, while MathLive's own virtual keyboard stays hidden. Long-press the existing `x` key to verify the `x₁…x₄`, `y₁…y₄`, `xₙ`, and `yₙ` variants are selectable.

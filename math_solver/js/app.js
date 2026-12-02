@@ -14,7 +14,7 @@
     theme:saved.theme === 'dark' ? 'dark' : 'light',history:Array.isArray(saved.history) ? saved.history.filter(validRecord).slice(0,60) : [],
     current:null,currentOptions:null,currentInput:'',currentRecord:null,busy:false,request:0,resultGraph:null,fullGraph:null,
     functions:[{expression:'sin(x)',label:'sin(x)',color:COLORS[0]}],parameters:{},conicGroupFields:[],practice:null,historyTab:'all',table:null,fullTable:null};
-  let worker = null, workerDisabled = location.protocol === 'file:', jobId = 0;
+  let worker = null, workerDisabled = location.protocol === 'file:', jobId = 0, activeMathField = null;
   const pending = new Map();
   let toastTimer, graphTimer, inputScrollFrame;
   let keyboard;
@@ -85,6 +85,10 @@
     clearError(); updateInputHint();
   }
   function focusEditor() { (state.format==='text' ? $('raw-expression') : $('expression')).focus(); }
+  function activeMathTarget() {
+    if(activeMathField?.isConnected && (activeMathField!==$('expression') || state.format==='math')) return activeMathField;
+    return state.format==='math' ? $('expression') : null;
+  }
   function updateInputHint() {
     let source=''; try { source=currentInput(); } catch (_) { source=''; }
     if(state.mode==='conic') { $('input-hint').textContent='输入圆锥曲线方程；直线、参数和双根表达式在下方填写'; return; }
@@ -97,7 +101,7 @@
     cancelAnimationFrame(inputScrollFrame);
     inputScrollFrame=requestAnimationFrame(()=>{
       if(!keyboard?.visible) return;
-      const input=$('expression-wrap').getBoundingClientRect(),top=$('math-keyboard').getBoundingClientRect().top;
+      const field=activeMathTarget() || $('raw-expression'),input=field.getBoundingClientRect(),top=$('math-keyboard').getBoundingClientRect().top;
       if(input.bottom>top-12) window.scrollBy({top:input.bottom-top+12,behavior:'instant'});
     });
   }
@@ -136,6 +140,7 @@
     const calculus=['derivative','integral','limit'].includes(mode), algebra=['solve','simplify','expand','factor'].includes(mode), solving=['auto','solve'].includes(mode);
     $('advanced-options').hidden=!(calculus || algebra || solving);
     $('conic-options').hidden=mode!=='conic';
+    if(mode==='conic') all('#conic-options math-field').forEach(field=>configureMathField(field,true));
     $('expression').setAttribute('placeholder',mode==='conic' ? 'x^2+y^2=1' : 'x^2-5x+6=0');
     $('raw-expression').placeholder=mode==='conic' ? '例如 x^2/4 + y^2 = 1' : '例如 x^2 - 5x + 6 = 0\\n方程组用分号或换行分隔';
     $('order-label').hidden=mode!=='derivative';
@@ -193,6 +198,24 @@
   function readConicGroupFields() {
     return state.conicGroupFields.map(group=>({curve:sourceFromMathField(group.curve,'x'),line:sourceFromMathField(group.line,'x'),values:group.values.value.trim()}));
   }
+  function configureMathField(field, deferProperties) {
+    const setProperties=()=>{
+      if(!field.isConnected || field.closest('[hidden]')) return;
+      field.mathVirtualKeyboardPolicy='manual';field.smartFence=true;field.smartMode=false;field.smartSuperscript=false;field.menuItems=[];field.onScrollIntoView=()=>false;
+    };
+    if(deferProperties) requestAnimationFrame(setProperties); else setProperties();
+    if(field.dataset.mathKeyboardBound==='true') return;
+    field.dataset.mathKeyboardBound='true';
+    field.addEventListener('focusin',()=>{
+      activeMathField=field;
+      if(state.view==='solver' && matchMedia('(max-width:720px)').matches && keyboard && !keyboard.visible) keyboard.show();
+    });
+    field.addEventListener('keydown',event=>{
+      if(field===$('expression')&&state.format!=='math' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || !/^[()[\]{}\\/]$/.test(event.key)) return;
+      event.preventDefault();event.stopImmediatePropagation();window.MathSolverEditor.insert(field,event.key==='/'?'\\frac{#0}{#?}':event.key);
+      if(field===$('expression')) inputChanged();
+    },true);
+  }
   function renderConicGroupFields(groups) {
     const host=$('conic-groups'); host.replaceChildren(); state.conicGroupFields=[];
     for(const [offset,source] of (Array.isArray(groups)?groups:[]).slice(0,7).entries()) {
@@ -208,7 +231,7 @@
       try{curve.value=source?.curve ? editorLatex(source.curve):'';}catch(_){curve.value='';}
       try{line.value=source?.line ? editorLatex(source.line):'';}catch(_){line.value='';}
       values.value=source?.values || '';
-      row.append(curveLabel,curve,lineLabel,line,valuesLabel,values);host.append(row);
+      row.append(curveLabel,curve,lineLabel,line,valuesLabel,values);host.append(row);configureMathField(curve,true);configureMathField(line,true);
       const record={curve,line,values};state.conicGroupFields.push(record);
       remove.addEventListener('click',()=>{const current=readConicGroupFields();current.splice(offset,1);renderConicGroupFields(current);});
     }
@@ -223,7 +246,7 @@
       else {try{curve=currentInput();}catch(_){curve='';}}
     }
     groups.push({curve,line:'',values:''});renderConicGroupFields(groups);
-    state.conicGroupFields.at(-1)?.line.focus();
+    const target=state.conicGroupFields.at(-1)?.line;if(target) requestAnimationFrame(()=>{if(target.isConnected) target.focus();});
   }
   function readOptions() {
     const options={mode:state.mode,variable:$('variable').value.trim() || 'x',angle:state.angle,precision:state.precision,order:Number($('order').value),
@@ -618,9 +641,11 @@
   }
 
   function insertMath(latex, item) {
-    if(state.format==='math') {
-      window.MathSolverEditor.insert($('expression'),latex);
-      inputChanged();return;
+    const target=activeMathTarget();
+    if(target) {
+      window.MathSolverEditor.insert(target,latex);
+      if(target===$('expression')) inputChanged();
+      return;
     }
     const el=$('raw-expression'),start=el.selectionStart,end=el.selectionEnd,selection=el.value.slice(start,end);
     // Standalone MathLive placeholders export as empty parentheses; use a named
@@ -638,7 +663,8 @@
     el.setRangeText(text,start,end,'end');const at=el.value.indexOf('□',start);if(at>=0) el.setSelectionRange(at,at+1);el.focus();el.dispatchEvent(new Event('input',{bubbles:true}));
   }
   function editorCommand(command) {
-    if(state.format==='math') {$('expression').executeCommand(command);$('expression').focus();inputChanged();return;}
+    const target=activeMathTarget();
+    if(target) {target.executeCommand(command);target.focus();if(target===$('expression')) inputChanged();return;}
     const el=$('raw-expression');let start=el.selectionStart,end=el.selectionEnd;
     if(command==='deleteBackward') {if(start===end && start>0) start--;el.setRangeText('',start,end,'end');}
     else if(command==='moveToPreviousChar') el.setSelectionRange(Math.max(0,start-1),Math.max(0,start-1));
@@ -706,15 +732,8 @@
     await customElements.whenDefined('math-field');
     const cls=window.MathfieldElement || M.MathfieldElement;
     cls.fontsDirectory=new URL('vendor/fonts/',document.baseURI).href;cls.soundsDirectory=null;cls.keypressSound=null;cls.plonkSound=null;cls.keypressVibration=false;cls.locale='zh-CN';cls.computeEngine=null;
-    const mf=$('expression');mf.mathVirtualKeyboardPolicy='manual';mf.smartFence=true;mf.smartMode=false;mf.smartSuperscript=false;mf.menuItems=[];
-    mf.onScrollIntoView=()=>false;
-    mf.addEventListener('keydown',event=>{
-      if(state.format!=='math' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || !/^[()[\]{}\/]$/.test(event.key)) return;
-      event.preventDefault();event.stopImmediatePropagation();
-      window.MathSolverEditor.insert(mf,event.key==='/'?'\\frac{#0}{#?}':event.key);
-      inputChanged();
-    },true);
-    keyboard=new window.MathSolverKeyboard($('math-keyboard'),{onInsert:insertMath,onCommand:editorCommand,onSolve:solve,onMode:(mode,item)=>{setMode(mode,item);focusEditor();},onFocus:()=>{if(state.format==='math') mf.focus();},onVisibility:(_visible,mobileOpen)=>{$('raw-expression').inputMode=mobileOpen ? 'none' : 'text';if(mobileOpen) keepInputVisible();}});
+    const mf=$('expression');configureMathField(mf);all('#conic-options math-field').forEach(field=>configureMathField(field,true));
+    keyboard=new window.MathSolverKeyboard($('math-keyboard'),{onInsert:insertMath,onCommand:editorCommand,onSolve:solve,onMode:(mode,item)=>{setMode(mode,item);focusEditor();},onFocus:()=>{const target=activeMathField?.isConnected?activeMathField:(state.format==='math'?mf:null);target?.focus();},onVisibility:(_visible,mobileOpen)=>{$('raw-expression').inputMode=mobileOpen ? 'none' : 'text';if(mobileOpen) keepInputVisible();}});
     setTheme(state.theme);setAngle(state.angle);setMode('auto');renderReference();bind();restoreShared();
     window.MathSolverApp=Object.freeze({setInput,setMode,setView,setFormat,solve,sourceFromField,getState:()=>({view:state.view,format:state.format,mode:state.mode,angle:state.angle,result:state.current,busy:state.busy}),getKeyboard:()=>keyboard});
   }

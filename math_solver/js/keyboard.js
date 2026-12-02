@@ -34,7 +34,7 @@
       key('fraction', 'a/b', '\\frac{#0}{#?}', { function: true, variants: [alt('1/x', '\\frac{1}{#0}'), alt('xⁿ', '#0^{#?}')] }),
       key('1', '1', '1'), key('2', '2', '2'), key('3', '3', '3'),
       key('minus', '−', '-', { function: true, variants: [alt('±', '\\pm'), alt('−x', '-\\left(#0\\right)')] }),
-      key('x', 'x', 'x', { function: true, variants: [alt('y', 'y'), alt('z', 'z'), alt('t', 't'), alt('a', 'a')] }),
+      key('x', 'x', 'x', { function: true, variants: [alt('y', 'y'), alt('z', 'z'), alt('t', 't'), alt('a', 'a'), alt('x₁', 'x_{1}'), alt('x₂', 'x_{2}'), alt('x₃', 'x_{3}'), alt('x₄', 'x_{4}'), alt('y₁', 'y_{1}'), alt('y₂', 'y_{2}'), alt('y₃', 'y_{3}'), alt('y₄', 'y_{4}'), alt('xₙ', 'x_{#?}'), alt('yₙ', 'y_{#?}')] }),
       key('power', 'xⁿ', '#0^{#?}', { function: true, variants: [alt('x²', '#0^{2}'), alt('x³', '#0^{3}'), alt('10ˣ', '10^{#0}')] }),
       key('pi', 'π', '\\pi', { function: true, variants: [alt('e', 'e'), alt('i', '\\imaginaryI'), alt('∞', '\\infty')] }),
       key('0', '0', '0'), key('decimal', '.', '.'),
