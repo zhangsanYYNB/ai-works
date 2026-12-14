@@ -38,7 +38,10 @@ class Game {
       if (q) q.innerHTML = '<b style="color:#e8a0a0">无法初始化 WebGL。</b><br>请关闭其他标签页释放内存后刷新重试。';
       throw err;
     }
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.lowPower = Store.get('lowPower',IS_TOUCH);
+    this.renderScale=1;
+    this._frameTotal=0;
+    this._samples=0;
     this.renderer.outputEncoding = THREE.sRGBEncoding;
     this.scene = null;
     this.camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.08, 90);
@@ -52,9 +55,7 @@ class Game {
     });
     canvas.addEventListener('webglcontextrestored', () => { this._ctxLostAt = 0; });
 
-    /* 自适应画质 */
-    this._frameTimes = [];
-    this._qualityChecked = false;
+    this._mapT=0;
 
     UI.init();
     this.player = new Player(this.camera, canvas);
@@ -83,7 +84,30 @@ class Game {
   _resize() {
     this.camera.aspect = innerWidth / innerHeight;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(innerWidth, innerHeight);
+    // 限制实际像素总数，避免高 DPI 手机一开始渲染数百万像素。
+    const maxPixels=this.lowPower ? 460000 : 1250000;
+    const ratio=Math.min(devicePixelRatio || 1,this.lowPower ? 1 : 1.35,Math.sqrt(maxPixels/(innerWidth*innerHeight)));
+    this.renderer.setPixelRatio(ratio*this.renderScale);
+    this.renderer.setSize(innerWidth,innerHeight);
+  }
+
+  setLowPower(enabled) {
+    this.lowPower=enabled;
+    Store.set('lowPower',enabled);
+    this.renderScale=1;
+    this._frameTotal=this._samples=0;
+    this._resize();
+  }
+
+  _adaptQuality(dt) {
+    if (this.elapsed<.65 || dt>.3 || this.renderScale<.7) return;
+    this._frameTotal+=dt;
+    if (++this._samples<35) return;
+    if (this._frameTotal/this._samples>.031) {
+      this.renderScale*=.82;
+      this._resize();
+    }
+    this._frameTotal=this._samples=0;
   }
 
   /* ================= 进度（探索发现） ================= */
@@ -125,7 +149,7 @@ class Game {
     if (this.scene) {
       this.scene.traverse(o => {
         if (o.geometry) o.geometry.dispose();
-        if (o.material) { (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m.dispose()); }
+        if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.map?.dispose(); m.dispose(); });
       });
     }
     this.scene = new THREE.Scene();
@@ -140,18 +164,15 @@ class Game {
         this.scene.add(this.camera);   // 手电筒是相机子对象，必须把相机加入场景
         UI.setLoading(0.7);
 
-        // 玩家复位（面向迷宫中心）
-        const startX = this.level.playerStart[0], startZ = this.level.playerStart[1];
-        const midX = this.level.W * CELL / 2, midZ = this.level.H * CELL / 2;
-        this.player.pos.set(startX, EYE_H, startZ);
-        this.player.yaw = Math.atan2(-(midX - startX), -(midZ - startZ));
-        this.player.pitch = 0;
-        const g0 = this.level.groundAt(startX, startZ);
-        this.player.feetY = g0 > HOLE_DEPTH / 2 ? g0 : 0;
-        this.player.vy = 0;
-        this.player.onGround = true;
-        this.player.stamina = 100;
-        if (this.player.flashlightOn && cfg.dark && cfg.id !== 5) { /* 黑暗层保留玩家自己开灯的选择 */ }
+        const plan = this.level.plan;
+        this.player.reset(...this.level.playerStart, plan.entry.yaw, plan.start.y, plan.entry.pitch);
+        this.hasCode = this.hasKeycard = this.hasFuse = this.fuseUsed = false;
+        this.guide = new RouteGuide(this);
+        this._lastInteractTarget = null;
+        this._mapT=0;
+        this._hudT = 0;
+        UI.prompt(null);
+        if (cfg.dark && !this.player.flashlightOn) this.player.toggleFlashlight();
 
         // 实体（按难度调整参数，克隆避免污染配置）
         this.entity = null;
@@ -181,7 +202,7 @@ class Game {
         // 发现状态：首次进入才播完整介绍，重回旧层只给轻提示
         const disc = Game.ensureDiscovered();
         const isFirstVisit = !disc[cfg.id];
-        if (!isFirstVisit) { disc[cfg.id] = true; Store.set('discovered', disc); }
+        if (isFirstVisit) { disc[cfg.id] = true; Store.set('discovered', disc); }
         this.visited = new Set();
         this.notesRead = 0;
         this.itemsGot = 0;
@@ -198,8 +219,8 @@ class Game {
         this.player.noclip = this.cheats.noclip;
 
         // 记录探索进度
-        const disc2 = Game.ensureDiscovered();
-        if (!disc2[cfg.id]) { disc2[cfg.id] = true; Store.set('discovered', disc2); }
+        if (cfg.entity && !this.bottles) this.bottles = 1;
+        if (cfg.alarm) this.player.boostT = 6;
         Store.set('lastLevel', cfg.id);
 
         UI.setLoading(1);
@@ -210,14 +231,14 @@ class Game {
           UI.setObjective(cfg.hint || '');
           UI.applyCrosshair();
           this._updateInventory();
-          const diffName = { easy: '🌿 轻松', normal: '⚔ 普通', hard: '💀 哥梦' }[UI.getDifficulty()] || '普通';
-          if (isFirstVisit) UI.showToast(cfg.introText + '<br><span style="opacity:.75">难度：' + diffName + '</span>', 5200);
-          else UI.showToast('📍 重回<b>' + cfg.short + '</b><span style="opacity:.75"> · 难度：' + diffName + '</span>', 2000);
+          const diffName = { easy: '轻松', normal: '普通', hard: '噩梦' }[UI.getDifficulty()] || '普通';
+          if (cfg.id === 0) UI.showToast('沿亮边楼梯上楼，或从桥下穿行<br>金线指向目标 · 青色标记楼梯', 3800);
+          else if (isFirstVisit) UI.showToast(cfg.introText, 3600);
+          else UI.showToast(`${cfg.short} · ${plan.name}　${diffName}`, 1800);
           UI.fadeIn();
           this.state = 'playing';
           Sound.startAmbient(cfg.id);
-          this._qualityChecked = false;
-          this._frameTimes = [];
+          this._frameTotal=this._samples=0;
         }, 350);
       } catch (err) {
         console.error(err);
@@ -257,7 +278,7 @@ class Game {
   }
 
   onNoteClosed() {
-    if (this.state === 'note') { this.state = 'playing'; }
+    if (this.state === 'note') { this.state = 'playing'; if (!IS_TOUCH) this.canvas.requestPointerLock?.(); }
   }
 
   /* ================= 层级穿越 ================= */
@@ -292,13 +313,15 @@ class Game {
       const [cx, cy] = L.worldToCell(p.pos.x, p.pos.z);
       const hole = L.holeCells.find(h => h.cx === cx && h.cy === cy);
       if (hole) { this.travelTo(hole.to, '🕳️ 坠入破洞'); return; }
-      // 掉进没有装置的洞（理论不会发生）：拉回地面
-      p.feetY = 0; p.vy = 0; p.onGround = true;
+      const start = L.plan.start;
+      p.reset(start.wx,start.wz,L.plan.entry.yaw,start.y,L.plan.entry.pitch);
+      UI.showToast('失足了，已回到入口',1600);
     }
     // 现实裂缝：直接走入
     for (const dev of L.exits) {
       if (dev.kind !== 'glitch' || dev.used) continue;
-      if (U.dist2(p.pos.x, p.pos.z, dev.x, dev.z) < 0.8 * 0.8) {
+      if (dev.controls && L.controls.some(c=>!c.active)) continue;
+      if (Math.abs(p.feetY-dev.y)<1.15 && U.dist2(p.pos.x, p.pos.z, dev.x, dev.z) < 0.8 * 0.8) {
         dev.used = true;
         this.travelTo(dev.to, '⚡ 穿过现实裂缝');
         return;
@@ -309,6 +332,24 @@ class Game {
   /** 使用需要交互的装置（门 / 电梯 / 管道 / 光之门） */
   _useDevice(dev) {
     if (dev.kind === 'lightdoor' && dev.ending) { dev.used = true; this._ending(); return; }
+    if (dev.controls && this.level.controls.some(c => !c.active)) {
+      this.guide.index=this.level.plan.main;
+      this.guide.refresh();
+      Sound.doorLocked(); UI.showToast(this.guide.label,2000); return;
+    }
+    if (dev.lock === 'code') {
+      if (!this.hasCode) { UI.showToast('还没有密码，先找记录仪',2000); return; }
+      this.state='keypad';
+      if (document.pointerLockElement) document.exitPointerLock();
+      UI.setHUDVisible(false);
+      document.getElementById('keypad-title').textContent=`密码记录 · ${GAME_STATE.levelCode}`;
+      UI.openKeypad(ok => {
+        this.state='playing'; UI.setHUDVisible(true);
+        if (ok) { dev.lock=null; this._useDevice(dev); }
+        else if (!IS_TOUCH) this.canvas.requestPointerLock?.();
+      });
+      return;
+    }
     if (dev.needsPower && !this.level.powerOn) {
       Sound.doorLocked();
       UI.showToast('🛗 电梯没电。这层某处有配电箱……先找到保险丝', 3200);
@@ -341,30 +382,26 @@ class Game {
     const p = this.player.pos;
     let best = null, bestD = 2.2 * 2.2;
     for (const it of this.level.items) {
-      if (it.taken) continue;
+      if (it.taken || it.active) continue;
       const d = U.dist2(p.x, p.z, it.x, it.z);
       if (d >= bestD) continue;
       // 多层：不同高度的可交互物不能隔着楼板/高台被拾取（垂差超过 1.35m 忽略；装置默认在底层）
       // 注意 player.pos.y 恒为 EYE_H，真实脚底高度在 player.feetY
       const itY = it.y != null ? it.y : 0;
-      if (Math.abs((itY + 0.5) - (this.player.feetY || 0)) > 1.35) continue;
+      if (Math.abs(itY-this.player.feetY) > 1.2 || !this.level.losClear(p.x,p.z,it.x,it.z,this.player.feetY+1.25,itY+.65)) continue;
       best = it; bestD = d;
     }
     return best;
   }
 
   /** 当前层级目标提示 */
-  currentGoal() {
-    const L = this.level;
-    if (!L || !L.exits) return '';
-    if (L.cfg.id === 11) return '🚪 穿过光之门，逃离后室！';
-    if (this.hasFuse && !L.powerOn) return '⚡ 把保险丝装上配电箱';
-    const dev = L.exits.find(e => !e.used);
-    if (!dev) return '🔍 寻找出口……';
-    if (dev.needsPower && !L.powerOn) return '🔌 找到保险丝给装置供电';
-    if (dev.lock === 'keycard' && !this.hasKeycard) return '🔑 找一张门禁卡';
-    if (L.cfg.goal) return L.cfg.goal;
-    return '🚪 前往出口装置';
+  currentGoal() { return this.guide?.summary() || ''; }
+
+  cycleRoute() {
+    if (this.state !== 'playing') return;
+    this.guide.cycle();
+    this._hudT=0;
+    Sound.keypadClick();
   }
 
   /** 投掷玻璃瓶：声东击西 */
@@ -380,12 +417,12 @@ class Game {
       new THREE.CylinderGeometry(0.06, 0.06, 0.22, 6),
       new THREE.MeshBasicMaterial({ color: 0x9fd8b0 })
     );
-    mesh.position.set(p.pos.x + dir.x * 0.4, p.pos.y - 0.1, p.pos.z + dir.z * 0.4);
+    mesh.position.set(p.pos.x + dir.x * 0.4, p.feetY + p._eyeH - 0.1, p.pos.z + dir.z * 0.4);
     this.level.group.add(mesh);
     this._bottleFly.push({
       mesh,
       vx: dir.x * 7.5, vy: Math.max(2, dir.y * 7.5) + 2.5, vz: dir.z * 7.5,
-      y: p.feetY + 1.4,
+      y: mesh.position.y,
     });
     Sound.throwWhoosh && Sound.throwWhoosh();
   }
@@ -394,17 +431,19 @@ class Game {
     for (let i = this._bottleFly.length - 1; i >= 0; i--) {
       const b = this._bottleFly[i];
       b.vy += GRAVITY * dt * 0.85;
-      b.mesh.position.x += b.vx * dt;
-      b.mesh.position.z += b.vz * dt;
+      const {x,z}=b.mesh.position, nx=x+b.vx*dt, nz=z+b.vz*dt, oldY=b.y;
+      const hit=this.level.isSolidCell(...this.level.worldToCell(nx,nz));
+      if (!hit) { b.mesh.position.x=nx; b.mesh.position.z=nz; }
       b.y += b.vy * dt;
       b.mesh.position.y = b.y - 0.1;
       b.mesh.rotation.x += dt * 12; b.mesh.rotation.z += dt * 9;
-      const g = this.level.groundAt(b.mesh.position.x, b.mesh.position.z, b.y + 0.05);
+      const g = this.level.groundAt(b.mesh.position.x, b.mesh.position.z, oldY + 0.05);
       const floorY = g > HOLE_DEPTH / 2 ? g : 0;
-      if (b.y <= floorY + 0.08) {
+      if (hit || b.y <= floorY + 0.08 || b.y >= this.level.overhead(x,z,oldY)) {
         // 落地：碎裂声 + 噪音吸引实体
         Sound.glassBreak && Sound.glassBreak();
-        this.lastNoise = { x: b.mesh.position.x, z: b.mesh.position.z, range: 15, t: 0.4 };
+        this.lastNoise = { x: b.mesh.position.x, y:floorY, z: b.mesh.position.z, range: 15, t: 0.4 };
+        b.mesh.geometry.dispose(); b.mesh.material.dispose();
         this.level.group.remove(b.mesh);
         this._bottleFly.splice(i, 1);
       }
@@ -415,11 +454,9 @@ class Game {
   _toggleHide(locker) {
     const P = this.player;
     if (this.hiddenIn) {
-      // 出柜：沿玩家朝向退出一小段
+      P.pos.x = this.hiddenIn.node.wx; P.pos.z = this.hiddenIn.node.wz;
       this.hiddenIn.inUse = false;
-      const dir = new THREE.Vector3(); P.camera.getWorldDirection(dir);
-      const ox = this.hiddenIn.x - dir.x * 0.9, oz = this.hiddenIn.z - dir.z * 0.9;
-      if (!this.level.circleHitsWall(ox, oz, P.radius)) { P.pos.x = ox; P.pos.z = oz; }
+      this.hiddenIn.mesh.visible=true;
       this.hiddenIn = null;
       this.travelCooldown = Math.max(this.travelCooldown, 0.5);
       UI.setHidden(false);
@@ -427,6 +464,8 @@ class Game {
     } else if (locker && !locker.inUse) {
       locker.inUse = true;
       this.hiddenIn = locker;
+      locker.mesh.visible=false;
+      P.onGround=true;P.vy=0;P.onLadder=null;
       P.pos.set(locker.x, P.pos.y, locker.z);
       P.feetY = locker.y != null ? locker.y : P.feetY;
       P.keys['KeyW'] = P.keys['KeyS'] = P.keys['KeyA'] = P.keys['KeyD'] = false;
@@ -446,7 +485,33 @@ class Game {
       case 'device':
         this._useDevice(target.ref);
         break;
+      case 'relay':
+      case 'valve': {
+        target.active=true;
+        target.lamp.color.setHex(0x5affab);
+        const done=this.level.controls.every(it=>it.active);
+        if (done) this.level.mainExit.strip?.color.setHex(0x69ffbe);
+        Sound.fuseOn();
+        UI.showToast(done ? (this.level.waterMesh?'水位下降，通道已开放':'主通道已开放') : (target.type==='valve'?'阀门已关闭':'中继器已接通'),2000);
+        break;
+      }
+      case 'tape': {
+        target.taken=true; target.mesh.visible=false;
+        const tapes=Store.get('tapes',{});
+        tapes[this.levelIdx]=true;
+        Store.set('tapes',tapes);
+        this.bottles+=2; this.player.stamina=100; this.player.boostT=8;
+        Sound.pickup();
+        UI.showToast(`收录「${this.level.plan.name}」 · ${Object.keys(tapes).length}/24<br>玻璃瓶 +2 · 加速 8 秒`,2600);
+        if (!this.guide.exit) this.guide.index=this.level.plan.main;
+        break;
+      }
+      case 'code':
+        target.taken=true; target.mesh.visible=false; this.hasCode=true;
+        Sound.pickup(); UI.showToast(`记录仪上显示 ${GAME_STATE.levelCode}`,2500);
+        break;
       case 'keycard':
+        this.level.unlockDoor(this.level.mainExit);
         target.taken = true; target.mesh.visible = false;
         this.hasKeycard = true; this.itemsGot++;
         Sound.pickup();
@@ -489,6 +554,7 @@ class Game {
         this.notesRead++; this.itemsGot++;
         Store.set('notesTotal', Store.get('notesTotal', 0) + 1);
         this.state = 'note';
+        if (document.pointerLockElement) document.exitPointerLock();
         UI.showNote(target.title, target.body);
         break;
       case 'powerbox':
@@ -507,6 +573,10 @@ class Game {
         }
         break;
     }
+    this.guide.refresh();
+    this._hudT=0;
+    this._lastInteractTarget=null;
+    UI.prompt(null);
     this._updateInventory();
   }
 
@@ -625,7 +695,9 @@ class Game {
   /* ================= 主循环 ================= */
   _loop() {
     requestAnimationFrame(() => this._loop());
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const delta=this.clock.getDelta();
+    if (this.state!=='playing' || !this.level || document.hidden) return;
+    const dt=Math.min(delta,.05);
 
     // WebGL 上下文丢失超过 4s 未恢复：自动重载页面（进度在本地存储，会回到当前层级）
     if (this._ctxLostAt && this.state === 'playing' && Date.now() - this._ctxLostAt > 4000) {
@@ -633,16 +705,15 @@ class Game {
       return;
     }
 
-    if ((this.state === 'playing' || this.state === 'note') && this.level) {
-      const pausedLike = this.state !== 'playing';
+    if (!this._ctxLostAt) {
       this.elapsed += dt;
-
-      this.player.update(dt, this.level, pausedLike || !!this.hiddenIn);
+      this.player.update(dt, this.level, !!this.hiddenIn);
       this.level.update(dt);
 
-      if (!pausedLike) this._checkTransits(dt);
+      this._checkTransits(dt);
+      if (this.state!=='playing') return;
 
-      if (this.entity && !pausedLike) {
+      if (this.entity) {
         this.entity.update(dt, this.player.pos, this.player.running, this.player.flashlightOn, () => {
           if (!this.cheats.god) this.onDeath();
           else if (Math.random() < dt * 2) UI.showToast('👻 它穿过了你……但抓不住你', 1200);
@@ -654,15 +725,16 @@ class Game {
 
       // 探索标记（小地图）
       const [pcx, pcy] = this.level.worldToCell(this.player.pos.x, this.player.pos.z);
+      const floorOffset=this.level.storyAt(this.player.feetY)*this.level.W*this.level.H;
       for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
         const cx = pcx + dx, cy = pcy + dy;
-        if (cx >= 0 && cy >= 0 && cx < this.level.W && cy < this.level.H) this.visited.add(cy * this.level.W + cx);
+        if (cx >= 0 && cy >= 0 && cx < this.level.W && cy < this.level.H) this.visited.add(floorOffset + cy * this.level.W + cx);
       }
 
       // 交互提示
-      if (!pausedLike) {
+      if (this.state==='playing') {
         const t = this._findInteractable();
-        const key = t ? (t.type === 'device' ? 'dev' + t.ref.kind : t.type) : null;
+        const key = this.hiddenIn || t;
         if (key !== this._lastInteractTarget) {
           this._lastInteractTarget = key;
           if (!t) UI.prompt(null);
@@ -687,7 +759,8 @@ class Game {
                 adrenaline: '💉 注射肾上腺素',
                 note: '📄 阅读纸条',
                 bottle: '🍾 捡起玻璃瓶',
-                locker: '🚪 藏进柜子',
+                tape:'回收磁带', code:'读取密码', valve:'关闭阀门', relay:'接通中继器',
+                locker: this.hiddenIn ? '离开藏身柜' : '藏进柜子',
                 powerbox: this.hasFuse && !this.fuseUsed ? '💡 安装保险丝' : '⚡ 检查配电箱',
               }[t.type] || '互动';
             }
@@ -751,33 +824,24 @@ class Game {
       // 目标 HUD + 瓶子计数（每 ~0.5s 刷新一次）
       this._hudT = (this._hudT || 0) - dt;
       if (this._hudT <= 0) {
-        this._hudT = 0.5;
-        const goal = this.currentGoal();
-        UI.setObjective(`${goal}<br><span style="opacity:.75">🍾 ×${this.bottles}${this.hiddenIn ? ' · 🚪 藏身中' : ''}</span>`);
-        // 多层关卡：楼层指示（防迷路，玩家能分清自己在几楼）
-        if (this.level.cfg.stories >= 2) {
-          const tag = this.level.cfg.short + ' · ' + (this.level.storyAt(this.player.feetY) + 1) + 'F';
-          if (tag !== this._lastFloorTag) { this._lastFloorTag = tag; UI.setLevelTag(tag); }
-        }
+        this._hudT = 0.2;
+        this.guide.refresh();
+        const p=this.player, L=this.level;
+        const status=this.hiddenIn?'藏身中':p.onLadder?'前进攀爬 · 后退下梯':p.wading?'涉水减速':p.boostT>0?`加速 ${Math.ceil(p.boostT)}s`:p.crouching?'潜行':'';
+        UI.setLevelTag(`${L.cfg.short} / ${L.plan.name}　${L.storyAt(p.feetY)+1}F`);
+        UI.setObjective(this.currentGoal());
+        UI.els.route.textContent=`${IS_TOUCH?'切换':'R'}  ›  ${this.guide.name}`;
+        UI.els.status.textContent=`瓶 ×${this.bottles}  ${status}`;
       }
-      UI.drawMinimap(this.level, this.player, this.visited, this.entity);
-    }
-
-    // 自适应画质：前几秒帧率低就降分辨率
-    if (this.state === 'playing' && !this._qualityChecked) {
-      this._frameTimes.push(dt);
-      if (this._frameTimes.length >= 90) {
-        const avg = this._frameTimes.reduce((a, b) => a + b, 0) / this._frameTimes.length;
-        if (avg > 0.04) {
-          this.renderer.setPixelRatio(1);
-        } else if (avg > 0.028) {
-          this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-        }
-        this._qualityChecked = true;
+      this._mapT-=dt;
+      if (this._mapT<=0) {
+        this._mapT=.09;
+        this.level.arch.cull(this.camera.position);
+        UI.drawMinimap(this.level,this.player,this.visited,this.entity,this.guide);
       }
+      this._adaptQuality(delta);
+      this.renderer.render(this.scene,this.camera);
     }
-
-    if (this.scene) this.renderer.render(this.scene, this.camera);
   }
 
   _destName(id) {

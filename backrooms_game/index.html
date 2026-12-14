@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#0a0a08">
 <title>后室：逃离 | BACKROOMS ESCAPE</title>
-<link rel="stylesheet" href="css/style.css?v=18">
+<link rel="stylesheet" href="css/style.css?v=20">
 </head>
 <body>
 <!-- 3D 画布 -->
@@ -25,7 +25,8 @@
   <div id="cheat-badge" class="hidden">👻 作弊中</div>
   <div id="objective-box">
     <div id="level-tag">LEVEL 0</div>
-    <div id="objective-text">目标：寻找出口</div>
+    <div id="objective-text"></div>
+    <button id="cycle-route" title="切换目标 (R)"></button><span id="player-status"></span>
   </div>
   <canvas id="minimap" width="140" height="140"></canvas>
   <div id="inventory"></div>
@@ -56,7 +57,7 @@
   <div class="menu-bg"></div>
   <div class="menu-content">
     <h1 class="game-title">后 室</h1>
-    <div class="game-subtitle">BACKROOMS · 逃 跑</div>
+    <div class="game-subtitle">BACKROOMS · 逃 离</div>
     <p class="menu-quote">"如果你不小心，在错误的地方从现实中脱离，你就会掉进后室。<br>这里只有陈旧潮湿的地毯、单调发黄的墙纸、以及嗡嗡作响的荧光灯……"<br><span class="quote-tip">—— 而它们，并不都是空的。</span></p>
     <div class="menu-buttons">
       <button id="btn-start" class="menu-btn primary">▶ 继续探索</button>
@@ -88,6 +89,9 @@
           <li><b>E</b> — 互动 / 拾取</li>
           <li><b>F</b> — 手电筒</li>
           <li><b>Space</b> — 跳跃（可跳上矮台阶，也可跳进破洞）</li>
+          <li><b>R</b> — 切换出口 / 磁带 / 自由探索</li>
+          <li><b>Q</b> — 扔瓶引开实体</li>
+          <li><b>C / Ctrl</b> — 蹲行</li>
           <li><b>Esc</b> — 暂停</li>
         </ul>
       </div>
@@ -99,11 +103,15 @@
           <li><b>✋ 互动</b> — 拾取/开门/使用</li>
           <li><b>🔦 手电</b> — 开关手电筒</li>
           <li><b>🏃 奔跑</b> — 按住加速</li>
+          <li><b>点左上角路线</b> — 切换目标</li>
+          <li><b>🍾 / 🧎</b> — 投掷玻璃瓶 / 蹲行</li>
           <li><b>⬆️ 跳跃</b> — 跳过矮障碍 / 跳入破洞</li>
         </ul>
       </div>
     </div>
     <div class="help-tips">
+      <p><b>认路</b>　小地图按楼层切换。跟着金线走，青色标记是楼梯。天梯靠近后往前爬、后退下梯。实体也会走楼梯，甩开视线后可钻进藏身柜。</p>
+      <p><b>探索</b>　每个层级都有磁带，回收后补充玻璃瓶并加速。门卡、保险丝和密码只在本层有效。涉水会减速，关阀排水后可恢复。</p>
       <p>⚠️ <b>注意：</b>某些层级中有“实体”在游荡。被追上就会死亡并在本层重新苏醒。奔跑会发出声音吸引它；手电筒的光也可能暴露你。层与层之间没有顺序——门、电梯、管道、地板破洞、现实裂缝，都是通路。收集纸条可以了解这个世界的真相。</p>
     </div>
     <button id="btn-help-close" class="menu-btn primary">返回</button>
@@ -136,6 +144,7 @@
   <div class="panel">
     <h2>⏸ 已暂停</h2>
     <div class="setting-row"><label>视角灵敏度</label><input type="range" id="set-sensitivity" min="0.4" max="2.2" step="0.1" value="1"></div>
+    <div class="setting-row"><label for="set-low-power">流畅优先（降低分辨率）</label><input type="checkbox" id="set-low-power"></div>
     <div class="setting-row"><label>音效</label><input type="checkbox" id="set-sound" checked></div>
     <div class="setting-row"><label>反转Y轴</label><input type="checkbox" id="set-inverty"></div>
     <div class="setting-row"><label>准星</label><input type="checkbox" id="set-crosshair" checked></div>
@@ -204,14 +213,20 @@
   </div>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="js/utils.js?v=18"></script>
-<script src="js/audio.js?v=18"></script>
-<script src="js/textures.js?v=18"></script>
-<script src="js/level.js?v=18"></script>
-<script src="js/entity.js?v=18"></script>
-<script src="js/player.js?v=18"></script>
-<script src="js/ui.js?v=18"></script>
-<script src="js/game.js?v=18"></script>
+<script src="../vendor/three.min.js"></script>
+<script src="js/utils.js?v=20"></script>
+<script src="js/audio.js?v=20"></script>
+<script src="js/textures.js?v=20"></script>
+<script src="js/maps.js?v=20"></script>
+<script src="js/plans.js?v=20"></script>
+<script src="js/fixtures.js?v=20"></script>
+<script src="js/districts.js?v=20"></script>
+<script src="js/architecture.js?v=20"></script>
+<script src="js/level.js?v=20"></script>
+<script src="js/guide.js?v=20"></script>
+<script src="js/entity.js?v=20"></script>
+<script src="js/player.js?v=20"></script>
+<script src="js/ui.js?v=20"></script>
+<script src="js/game.js?v=20"></script>
 </body>
 </html>

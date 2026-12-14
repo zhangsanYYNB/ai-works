@@ -51,12 +51,19 @@ class Player {
     this._bindDesktop();
   }
 
-  reset(x, z, yaw) {
+  reset(x, z, yaw, y, pitch = 0) {
     this.pos.set(x, EYE_H, z);
     this.yaw = yaw != null ? yaw : this.yaw;
-    this.pitch = 0;
-    const g = window.GAME;
-    const gy = g && g.level ? g.level.groundAt(x, z) : 0;
+    this.pitch = pitch;
+    this.onLadder = null;
+    this._ladderCd = 0;
+    this.lookDX = this.lookDY = 0;
+    this.wantJump = false;
+    this.keys = {};
+    this.moveVec.x = this.moveVec.y = 0;
+    this.touchSprint = false;
+    this._bobT = 0;
+    const gy = y ?? window.GAME.level.groundAt(x,z);
     this.feetY = (gy > HOLE_DEPTH / 2) ? gy : 0;
     this.vy = 0;
     this.onGround = true;
@@ -73,9 +80,11 @@ class Player {
       if (!G) return;
       if (e.code === 'KeyE') G.tryInteract();
       if (e.code === 'KeyF') G.toggleFlashlight();
+      if (e.code === 'KeyR') G.cycleRoute();
       if (e.code === 'KeyQ') G.throwBottle();
       if (e.code === 'Space') { this.wantJump = true; e.preventDefault(); }
     });
+    window.addEventListener('blur', () => { this.keys = {}; this.touchSprint = false; });
     document.addEventListener('keyup', e => { this.keys[e.code] = false; });
 
     // 鼠标视角（指针锁定）
@@ -166,7 +175,9 @@ class Player {
     const bindBtn = (el, down, up) => {
       if (!el) return;
       el.addEventListener('touchstart', e => { e.preventDefault(); e.stopPropagation(); el.classList.add('pressed'); down(); }, { passive: false });
-      el.addEventListener('touchend', e => { e.preventDefault(); e.stopPropagation(); el.classList.remove('pressed'); if (up) up(); }, { passive: false });
+      const release = e => { e.preventDefault(); e.stopPropagation(); el.classList.remove('pressed'); if (up) up(); };
+      el.addEventListener('touchend', release, { passive: false });
+      el.addEventListener('touchcancel', release, { passive: false });
     };
     bindBtn(els.btnInteract, () => window.GAME && window.GAME.tryInteract());
     bindBtn(els.btnFlashlight, () => window.GAME && window.GAME.toggleFlashlight());
@@ -247,6 +258,8 @@ class Player {
     let climbing = false;
     if (this.onLadder && !this.noclip) {
       const Ld = this.onLadder;
+      climbing = true;
+      this.vy = 0;
       const botMin = Math.max(Ld.y0, 0);
       const atTop = this.feetY >= Ld.y1 - 0.03;
       const atBottom = this.feetY <= botMin + 0.08;
@@ -272,8 +285,10 @@ class Player {
       // 顶部（未按下）或底部（后退）且在移动 → 沿出口方向自动滑出井口
       const slideOut = ((atTop && !wantDown) || (atBottom && !wantUp)) && this.moving;
       if (slideOut && Ld.ex != null) {
-        this.pos.x += Ld.ex * 2.4 * dt;
-        this.pos.z += Ld.ez * 2.4 * dt;
+        const dir = atTop ? 1 : -1;
+        this.pos.x += dir * Ld.ex * 2.4 * dt;
+        this.pos.z += dir * Ld.ez * 2.4 * dt;
+        if (!atTop) { this._ladderCd = .65; this.onLadder = null; this.onGround = true; }
         climbing = true;
         this.vy = 0;
       }
@@ -295,7 +310,7 @@ class Player {
     } else if (level && !climbing) {
       if (this.onGround) {
         const g = level.groundAt(this.pos.x, this.pos.z, this.feetY + STEP_UP_MAX);
-        if (g <= HOLE_DEPTH / 2 || g < this.feetY - 0.02) {
+        if (g <= HOLE_DEPTH / 2 || g < this.feetY - 0.3) {
           // 走出边缘 → 开始下落
           this.onGround = false;
           this.vy = 0;
@@ -312,8 +327,14 @@ class Player {
       if (!this.onGround) {
         this.vy += GRAVITY * dt;
         if (this.vy < -30) this.vy = -30;
+        // 以上一帧脚底为上限扫过整个下落区间，低帧率也不会穿过薄楼板。
+        const before = this.feetY;
         this.feetY += this.vy * dt;
-        const g = level.groundAt(this.pos.x, this.pos.z, this.feetY + 0.05);
+        if (this.vy > 0) {
+          const cap = level.overhead(this.pos.x,this.pos.z,before) - this._eyeH - .14;
+          if (this.feetY > cap) { this.feetY = Math.max(before,cap); this.vy = 0; }
+        }
+        const g = level.groundAt(this.pos.x, this.pos.z, before + 0.05);
         if (this.vy <= 0 && g > HOLE_DEPTH / 2 && this.feetY <= g) {
           this.feetY = g;
           this.vy = 0;
@@ -332,8 +353,9 @@ class Player {
     if (this.boostT > 0) this.boostT -= dt;
 
     // 世界空间移动
-    if (this.moving && !paused) {
-      const speed = (this.running ? this.speedRun : this.speedWalk) * mag * (this.boostT > 0 ? 1.22 : 1) * (this.onLadder ? 0.35 : 1) * (this.crouching ? 0.5 : 1);
+    this.wading = !!level.waterMesh && this.feetY+.1 < level.waterMesh.position.y;
+    if (this.moving && !paused && !climbing) {
+      const speed = (this.running ? this.speedRun : this.speedWalk) * mag * (this.boostT > 0 ? 1.22 : 1) * (this.wading ? .72 : 1) * (this.crouching ? 0.5 : 1);
       const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
       // 前方向（yaw=0 时面向 -Z）
       const fx = -sin, fz = -cos;
@@ -349,10 +371,8 @@ class Player {
         this.pos.z = U.clamp(nz, -lim, level.H * CELL + lim);
       } else {
         // 高差阻挡：目标点地面比脚底高出太多则视为墙
-        const canGoX = this._passable(level, nx, this.pos.z);
-        const canGoZ = this._passable(level, this.pos.x, nz);
-        if (canGoX && !level.circleHitsWall(nx, this.pos.z, this.radius)) this.pos.x = nx;
-        if (canGoZ && !level.circleHitsWall(this.pos.x, nz, this.radius)) this.pos.z = nz;
+        if (this._passable(level,nx,this.pos.z) && !level.circleHitsWall(nx,this.pos.z,this.radius,this.feetY)) this.pos.x = nx;
+        if (this._passable(level,this.pos.x,nz) && !level.circleHitsWall(this.pos.x,nz,this.radius,this.feetY)) this.pos.z = nz;
       }
 
       // 头部晃动 & 脚步声
@@ -383,6 +403,7 @@ class Player {
 
   /** 该目标点是否可以走过去（含高差/楼层判定） */
   _passable(level, x, z) {
+    if (level.overhead(x,z,this.feetY) < this.feetY+this._eyeH+.1) return false;
     if (this.onGround) {
       const g = level.groundAt(x, z, this.feetY + STEP_UP_MAX);
       if (g <= HOLE_DEPTH / 2) return true;              // 破洞/井口：允许走出去然后坠落

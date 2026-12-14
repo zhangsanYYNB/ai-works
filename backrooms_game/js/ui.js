@@ -7,7 +7,7 @@ const UI = {
   init() {
     const $ = id => document.getElementById(id);
     this.els = {
-      hud: $('hud'), objectiveText: $('objective-text'), levelTag: $('level-tag'),
+      hud: $('hud'), route: $('cycle-route'), status:$('player-status'), objectiveText: $('objective-text'), levelTag: $('level-tag'),
       minimap: $('minimap'), inventory: $('inventory'), staminaFill: $('stamina-fill'),
       staminaBar: $('stamina-bar'),
       interactPrompt: $('interact-prompt'), toast: $('toast'), pauseBtn: $('pause-btn'),
@@ -76,6 +76,9 @@ const UI = {
       Store.set('sensitivity', parseFloat(sens.value));
       if (window.GAME) window.GAME.player.sensitivity = parseFloat(sens.value);
     });
+    const lowPower = $('set-low-power');
+    lowPower.checked = Store.get('lowPower',IS_TOUCH);
+    lowPower.addEventListener('change', () => window.GAME.setLowPower(lowPower.checked));
     const snd = $('set-sound');
     snd.checked = Store.get('sound', true);
     snd.addEventListener('change', () => {
@@ -122,7 +125,9 @@ const UI = {
       }
     });
 
+    this.bindTap(this.els.route, () => window.GAME.cycleRoute());
     this._buildCodex();
+    this.refreshMenuStats();
   },
 
   show(key) { this.els[key].classList.remove('hidden'); },
@@ -175,13 +180,14 @@ const UI = {
       if (disc[cfg.id]) {
         const kinds = (cfg.exits || []).map(e => KIND_ICON[e.kind] || '?').join('');
         b.className = 'codex-btn';
-        b.innerHTML = `<span class="cx-name">${cfg.short}</span><span class="cx-sub">${cfg.entity ? '⚠ ' + cfg.entity.name : '🕊 安全区'}</span><span class="cx-ic">${kinds}</span>`;
+        b.innerHTML = `<span class="cx-name">${cfg.short}</span><span class="cx-sub">${DISTRICTS[cfg.id][0]}</span><span class="cx-ic">${Store.get('tapes',{})[cfg.id]?'◉ ':''}${kinds}</span>`;
+        b.title = cfg.entity ? cfg.entity.name : '安全区';
         b.addEventListener('click', () => {
           Sound.keypadClick();
           window.GAME.startLevel(cfg.id);
         });
       } else {
-        b.className = 'codex-btn locked';
+        b.className = 'codex-btn locked'; b.disabled=true;
         b.innerHTML = `<span class="cx-name">？？？</span><span class="cx-sub">尚未发现</span><span class="cx-ic">🔒</span>`;
       }
       box.appendChild(b);
@@ -199,7 +205,7 @@ const UI = {
     const escapes = Store.get('escapes', 0);
     const discN = (typeof Game !== 'undefined') ? Game.discoveredCount() : 1;
     const notes = Store.get('notesTotal', 0);
-    let txt = `🗺 层级发现 <b>${discN} / ${LEVEL_CFGS.length}</b>`;
+    let txt = `已发现 <b>${discN} / ${LEVEL_CFGS.length}</b> · 磁带 <b>${Object.keys(Store.get('tapes',{})).length} / ${LEVEL_CFGS.length}</b>`;
     if (escapes > 0) txt += ` · 🏆 逃脱 ${escapes} 次`;
     if (notes > 0) txt += ` · 📄 纸条 ${notes} 张`;
     document.getElementById('menu-stats').innerHTML = txt + '<br>';
@@ -264,7 +270,7 @@ const UI = {
   },
 
   /* ---- 小地图 ---- */
-  drawMinimap(level, player, visited, entity) {
+  drawMinimap(level, player, visited, entity, guide) {
     const cv = this.els.minimap;
     const ctx = cv.getContext('2d');
     const W = cv.width, H = cv.height;
@@ -273,17 +279,46 @@ const UI = {
     ctx.fillRect(0, 0, W, H);
     const scale = Math.min(W / level.W, H / level.H);
     const ox = (W - level.W * scale) / 2, oy = (H - level.H * scale) / 2;
-    // 已探索格子
-    ctx.fillStyle = 'rgba(201,180,88,0.28)';
-    for (const key of visited) {
-      const [x, y] = [key % level.W, Math.floor(key / level.W)];
-      if (level.grid[y] && level.grid[y][x] === 0)
-        ctx.fillRect(ox + x * scale, oy + y * scale, scale + 0.5, scale + 0.5);
+    const s = level.storyAt(player.feetY), P = level.plan;
+    const offset=s*level.W*level.H;
+    for (const k of P.floors[s]) {
+      if (!visited.has(k+offset)) continue;
+      ctx.fillStyle='rgba(206,199,154,.36)';
+      ctx.fillRect(ox+(k%level.W)*scale,oy+Math.floor(k/level.W)*scale,scale+.4,scale+.4);
+    }
+    for (const f of P.flights) {
+      if (s!==f.s && s!==f.s+1) continue;
+      ctx.fillStyle='#62c7c2';
+      for (let j=1; j<=f.n; j++) {
+        const x=f.x+f.dx*j,y=f.z+f.dz*j;
+        if (visited.has(offset+y*level.W+x)) ctx.fillRect(ox+x*scale,oy+y*scale,scale-1,scale-1);
+      }
+    }
+    ctx.strokeStyle='#100f0a';ctx.lineWidth=1.8;
+    ctx.beginPath();
+    for (const w of P.partitions) {
+      if (s!==w.s) continue;
+      const x=ox+w.x/CELL*scale, y=oy+w.z/CELL*scale;
+      ctx.moveTo(x-w.dz*scale/2,y-w.dx*scale/2);
+      ctx.lineTo(x+w.dz*scale/2,y+w.dx*scale/2);
+    }
+    ctx.stroke();
+    if (guide.path.length) {
+      ctx.beginPath(); ctx.moveTo(ox+player.pos.x/CELL*scale,oy+player.pos.z/CELL*scale);
+      let last=guide.path[0];
+      for (const n of guide.path.slice(1)) {
+        if (n.s!==s && !n.flight) break;
+        ctx.lineTo(ox+(n.x+.5)*scale,oy+(n.z+.5)*scale);
+        last=n;
+      }
+      ctx.strokeStyle='#ffd56b';ctx.lineWidth=2;ctx.stroke();
+      ctx.fillStyle='#ffd56b';ctx.beginPath();ctx.arc(ox+(last.x+.5)*scale,oy+(last.z+.5)*scale,3.2,0,7);ctx.fill();
     }
     // 传送装置（走近后标记，按类型着色）
     const DEV_COLOR = { door: '#e8b13a', elevator: '#7fb8ff', pipe: '#b09a6a', glitch: '#b08aff', hole: '#8a744a', lightdoor: '#fff7d0' };
     for (let i = 0; i < level.exits.length; i++) {
       const dev = level.exits[i];
+      if (dev.node.s !== s) continue;
       if (U.dist2(player.pos.x, player.pos.z, dev.x, dev.z) < 26 * 26) this._seenDevs.add(i);
       if (!this._seenDevs.has(i)) continue;
       const ex = ox + (dev.x / CELL) * scale, ez = oy + (dev.z / CELL) * scale;
@@ -292,7 +327,7 @@ const UI = {
       if (dev.kind === 'lightdoor') { ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke(); }
     }
     // 实体（仅追逐时显示红点，增加紧张感）
-    if (entity && entity.state === 'chase') {
+    if (entity && entity.state === 'chase' && level.storyAt(entity.feetY)===s) {
       const nx = ox + (entity.pos.x / CELL) * scale, nz = oy + (entity.pos.y / CELL) * scale;
       ctx.fillStyle = '#ff4030';
       ctx.beginPath(); ctx.arc(nx, nz, 3.5, 0, 7); ctx.fill();
