@@ -107,6 +107,12 @@
 - **技术栈**：Three.js（本地 `jump_game/vendor/`），入口为根目录 `jump_game.html`，需保留 `jump_game/` 目录。
 - **访问**：直接在浏览器中打开 `jump_game.html`
 
+#### 霓虹打砖块：Roguelite 深空 (Roguelite.html)
+- **描述**：霓虹深空风格的 Roguelite 打砖块，15 波关卡与 3 个首领战，过波三选一强化。
+- **功能**：五种砖块（普通/硬砖/爆炸/移动/再生）；10 种局内强化（暴击、穿透、超新星、多重轨道、量子屏障等）；六种道具与连击倍率；冲刺反弹首领弹幕；地图种子复现、音效与明暗主题；键鼠与触屏双端适配。
+- **技术栈**：HTML5 Canvas, JavaScript（单文件、离线可用）
+- **访问**：直接在浏览器中打开 `Roguelite.html`
+
 #### 水果忍者 · 网页重制版 (fruit_ninja.html)
 - **描述**：经典切水果玩法的网页重制版，挥刀切水果、躲炸弹。
 - **技术栈**：HTML5 Canvas, JavaScript
@@ -172,6 +178,7 @@ cd <repository-directory>
 ├── SteelRuler.html             # 钢尺弯曲与振动 3D 物理仿真（依赖 CDN）
 ├── jump_game.html              # 云端一跃 SKY HOP 3D 跳跃游戏
 ├── fruit_ninja.html            # 水果忍者网页重制版
+├── Roguelite.html              # 霓虹打砖块：Roguelite 深空
 └── shopdata.html               # 商店配置编辑器
 ```
 
